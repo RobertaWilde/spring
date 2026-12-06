@@ -4,7 +4,9 @@
 #define GROUNDMOVETYPE_H
 
 #include <array>
+#include <vector>
 
+#include "CrowdAvoidance.h"
 #include "MoveType.h"
 #include "Sim/Path/IPathController.hpp"
 #include "System/Sync/SyncedFloat3.h"
@@ -172,6 +174,8 @@ private:
 	float3 lastAvoidanceDir;
 	float3 mainHeadingPos;
 	float3 skidRotVector;                   /// vector orthogonal to skidDir
+	CrowdAvoidance::UnitFrame crowdFrame;
+	std::vector<CrowdAvoidance::Unit> crowdNeighbors;
 
 	float turnRate = 0.1f;                  /// maximum angular speed (angular units/frame)
 	float turnSpeed = 0.0f;                 /// current angular speed (angular units/frame)
@@ -189,6 +193,7 @@ private:
 	float wantedSpeed = 0.0f;
 	float currentSpeed = 0.0f;
 	float deltaSpeed = 0.0f;
+	float crowdSpeedScale = 1.0f;
 
 	float currWayPointDist = 0.0f;
 	float prevWayPointDist = 0.0f;
@@ -201,7 +206,6 @@ private:
 	float skidRotAccel = 0.0f;              /// rotational acceleration when skidding (radians / (GAME_SPEED frames^2))
 
 	unsigned int pathID = 0;
-	unsigned int nextObstacleAvoidanceFrame = 0;
 
 	unsigned int numIdlingUpdates = 0;      /// {in, de}creased every Update if idling is true/false and pathId != 0
 	unsigned int numIdlingSlowUpdates = 0;  /// {in, de}creased every SlowUpdate if idling is true/false and pathId != 0

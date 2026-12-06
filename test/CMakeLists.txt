@@ -402,6 +402,19 @@ add_test(NAME testEngine COMMAND ${CMAKE_BINARY_DIR}/spring${CMAKE_EXECUTABLE_SU
 	add_spring_test(${test_name} "${test_src}" "${test_libs}" "${test_flags}")
 
 ################################################################################
+### CrowdAvoidance
+	set(test_name CrowdAvoidance)
+	set(test_src
+			"${CMAKE_CURRENT_SOURCE_DIR}/engine/Sim/MoveTypes/testCrowdAvoidance.cpp"
+			"${ENGINE_SOURCE_DIR}/Sim/MoveTypes/CrowdAvoidance.cpp"
+		)
+	set(test_libs
+			test_Log
+		)
+	set(test_flags NOT_USING_CREG NOT_USING_STREFLOP BUILDING_AI)
+	add_spring_test(${test_name} "${test_src}" "${test_libs}" "${test_flags}")
+
+################################################################################
 ### Printf
 	set(test_name Printf)
 	set(test_src

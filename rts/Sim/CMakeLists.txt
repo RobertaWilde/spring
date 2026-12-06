@@ -36,6 +36,7 @@ add_library(engineSim STATIC EXCLUDE_FROM_ALL
 	Misc/TeamStatistics.cpp
 	Misc/Wind.cpp
 	MoveTypes/AAirMoveType.cpp
+	MoveTypes/CrowdAvoidance.cpp
 	MoveTypes/StrafeAirMoveType.cpp
 	MoveTypes/GroundMoveType.cpp
 	MoveTypes/MoveDefHandler.cpp

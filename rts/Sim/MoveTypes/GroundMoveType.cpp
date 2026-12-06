@@ -118,7 +118,6 @@ CR_REG_METADATA(CGroundMoveType, (
 	CR_MEMBER(skidRotAccel),
 
 	CR_MEMBER(pathID),
-	CR_MEMBER(nextObstacleAvoidanceFrame),
 
 	CR_MEMBER(numIdlingUpdates),
 	CR_MEMBER(numIdlingSlowUpdates),
@@ -748,7 +747,7 @@ bool CGroundMoveType::FollowPath()
 		// const float3& modWantedDir = GetObstacleAvoidanceDir(mix(ffd, rawWantedDir, (!atGoal) && (wpProjDists.x > wpProjDists.y || wpProjDists.z < 0.995f)));
 
 		ChangeHeading(GetHeadingFromVector(modWantedDir.x, modWantedDir.z));
-		ChangeSpeed(maxWantedSpeed, wantReverse);
+		ChangeSpeed(maxWantedSpeed * crowdSpeedScale, wantReverse);
 	}
 
 	pathManager->UpdatePath(owner, pathID);
@@ -1268,48 +1267,50 @@ float3 CGroundMoveType::GetObstacleAvoidanceDir(const float3& desiredDir) {
 	#endif
 
 	// obstacle-avoidance only needs to run if the unit wants to move
-	if (WantToStop())
+	if (WantToStop()) {
+		crowdSpeedScale = 1.0f;
 		return flatFrontDir;
+	}
 
-	// Speed-optimizer. Reduces the times this system is run.
-	if (gs->frameNum < nextObstacleAvoidanceFrame)
-		return lastAvoidanceDir;
-
-	float3 avoidanceVec = ZeroVector;
-	float3 avoidanceDir = desiredDir;
-
-	lastAvoidanceDir = desiredDir;
-	nextObstacleAvoidanceFrame = gs->frameNum + 1;
+	static const CrowdAvoidance::Solver crowdSolver;
+	const CrowdAvoidance::SolverConfig& crowdConfig = crowdSolver.GetConfig();
 
 	CUnit* avoider = owner;
 
-	// const UnitDef* avoiderUD = avoider->unitDef;
 	const MoveDef* avoiderMD = avoider->moveDef;
 
 	// degenerate case: if facing anti-parallel to desired direction,
 	// do not actively avoid obstacles since that can interfere with
 	// normal waypoint steering (if the final avoidanceDir demands a
 	// turn in the opposite direction of desiredDir)
-	if (avoider->frontdir.dot(desiredDir) < 0.0f)
+	if (avoider->frontdir.dot(desiredDir) < 0.0f) {
+		crowdSpeedScale = 1.0f;
 		return lastAvoidanceDir;
-
-	static constexpr float AVOIDER_DIR_WEIGHT = 1.0f;
-	static constexpr float DESIRED_DIR_WEIGHT = 0.5f;
-	static constexpr float LAST_DIR_MIX_ALPHA = 0.7f;
-	static const     float MAX_AVOIDEE_COSINE = math::cosf(120.0f * math::DEG_TO_RAD);
+	}
 
 	// now we do the obstacle avoidance proper
 	// avoider always uses its never-rotated MoveDef footprint
 	// note: should increase radius for smaller turnAccel values
-	const float avoidanceRadius = std::max(currentSpeed, 1.0f) * (avoider->radius * 2.0f);
 	const float avoiderRadius = avoiderMD->CalcFootPrintMinExteriorRadius();
+	const float avoidanceRadius = avoiderRadius + crowdConfig.neighborPadding + 0.01f;
 
 	QuadFieldQuery qfQuery;
 	quadField.GetSolidsExact(qfQuery, avoider->pos, avoidanceRadius, 0xFFFFFFFF, CSolidObject::CSTATE_BIT_SOLIDOBJECTS);
 
+	crowdFrame.unit.id = static_cast<std::uint32_t>(avoider->id);
+	crowdFrame.unit.position = avoider->pos;
+	crowdFrame.unit.velocity = avoider->speed;
+	crowdFrame.unit.radius = avoiderRadius;
+	crowdFrame.unit.volume = avoiderRadius * avoiderRadius * avoiderRadius;
+	crowdFrame.unit.pushResistant = avoider->moveType->IsPushResistant();
+	crowdFrame.desiredVelocity.velocity = desiredDir * std::max(maxWantedSpeed, 0.01f);
+
+	crowdNeighbors.clear();
+	crowdNeighbors.reserve(qfQuery.solids->size() + 1);
+	crowdNeighbors.push_back(crowdFrame.unit);
+
 	for (const CSolidObject* avoidee: *qfQuery.solids) {
 		const MoveDef* avoideeMD = avoidee->moveDef;
-		const UnitDef* avoideeUD = dynamic_cast<const UnitDef*>(avoidee->GetDef());
 
 		// cases in which there is no need to avoid this obstacle
 		if (avoidee == owner)
@@ -1325,86 +1326,37 @@ float3 CGroundMoveType::GetObstacleAvoidanceDir(const float3& desiredDir) {
 		if (!CMoveMath::CrushResistant(*avoiderMD, avoidee))
 			continue;
 
-		const bool avoideeMobile  = (avoideeMD != nullptr);
-		const bool avoideeMovable = (avoideeUD != nullptr && !static_cast<const CUnit*>(avoidee)->moveType->IsPushResistant());
-
-		const float3 avoideeVector = (avoider->pos + avoider->speed) - (avoidee->pos + avoidee->speed);
-
-		// use the avoidee's MoveDef footprint as radius if it is mobile
-		// use the avoidee's Unit (not UnitDef) footprint as radius otherwise
-		const float avoideeRadius = avoideeMobile?
-			avoideeMD->CalcFootPrintMinExteriorRadius():
-			avoidee->CalcFootPrintMinExteriorRadius();
-		const float avoidanceRadiusSum = avoiderRadius + avoideeRadius;
-		const float avoidanceMassSum = avoider->mass + avoidee->mass;
-		const float avoideeMassScale = avoideeMobile? (avoidee->mass / avoidanceMassSum): 1.0f;
-		const float avoideeDistSq = avoideeVector.SqLength();
-		const float avoideeDist   = math::sqrt(avoideeDistSq) + 0.01f;
-
-		// do not bother steering around idling MOBILE objects
-		// (since collision handling will just push them aside)
-		if (avoideeMobile && avoideeMovable) {
-			if (!avoiderMD->avoidMobilesOnPath || (!avoidee->IsMoving() && avoidee->allyteam == avoider->allyteam))
-				continue;
-		}
-
-		// ignore objects that are more than this many degrees off-center from us
-		// NOTE:
-		//   if MAX_AVOIDEE_COSINE is too small, then this condition can be true
-		//   one frame and false the next (after avoider has turned) causing the
-		//   avoidance vector to oscillate --> units with turnInPlace = true will
-		//   slow to a crawl as a result
-		if (avoider->frontdir.dot(-(avoideeVector / avoideeDist)) < MAX_AVOIDEE_COSINE)
+		const CUnit* avoideeUnit = dynamic_cast<const CUnit*>(avoidee);
+		if (avoideeUnit == nullptr)
 			continue;
 
-		if (avoideeDistSq >= Square(std::max(currentSpeed, 1.0f) * GAME_SPEED + avoidanceRadiusSum))
-			continue;
-		if (avoideeDistSq >= avoider->pos.SqDistance2D(goalPos))
-			continue;
+		const float avoideeRadius = avoideeMD->CalcFootPrintMinExteriorRadius();
 
-		// if object and unit in relative motion are closing in on one another
-		// (or not yet fully apart), then the object is on the path of the unit
-		// and they are not collided
-		if (DEBUG_DRAWING_ENABLED) {
-			if (selectedUnitsHandler.selectedUnits.find(owner->id) != selectedUnitsHandler.selectedUnits.end())
-				geometricObjects->AddLine(avoider->pos + (UpVector * 20.0f), avoidee->pos + (UpVector * 20.0f), 3, 1, 4);
-		}
-
-		float avoiderTurnSign = -Sign(avoidee->pos.dot(avoider->rightdir) - avoider->pos.dot(avoider->rightdir));
-		float avoideeTurnSign = -Sign(avoider->pos.dot(avoidee->rightdir) - avoidee->pos.dot(avoidee->rightdir));
-
-		// for mobile units, avoidance-response is modulated by angle
-		// between avoidee's and avoider's frontdir such that maximal
-		// avoidance occurs when they are anti-parallel
-		const float avoidanceCosAngle = Clamp(avoider->frontdir.dot(avoidee->frontdir), -1.0f, 1.0f);
-		const float avoidanceResponse = (1.0f - avoidanceCosAngle * int(avoideeMobile)) + 0.1f;
-		const float avoidanceFallOff  = (1.0f - std::min(1.0f, avoideeDist / (5.0f * avoidanceRadiusSum)));
-
-		// if parties are anti-parallel, it is always more efficient for
-		// both to turn in the same local-space direction (either R/R or
-		// L/L depending on relative object positions) but there exists
-		// a range of orientations for which the signs are not equal
-		//
-		// (this is also true for the parallel situation, but there the
-		// degeneracy only occurs when one of the parties is behind the
-		// other and can be ignored)
-		if (avoidanceCosAngle < 0.0f)
-			avoiderTurnSign = std::max(avoiderTurnSign, avoideeTurnSign);
-
-		avoidanceDir = avoider->rightdir * AVOIDER_DIR_WEIGHT * avoiderTurnSign;
-		avoidanceVec += (avoidanceDir * avoidanceResponse * avoidanceFallOff * avoideeMassScale);
+		CrowdAvoidance::Unit neighbor;
+		neighbor.id = static_cast<std::uint32_t>(avoideeUnit->id);
+		neighbor.position = avoideeUnit->pos;
+		neighbor.velocity = avoideeUnit->speed;
+		neighbor.radius = avoideeRadius;
+		neighbor.volume = avoideeRadius * avoideeRadius * avoideeRadius;
+		neighbor.pushResistant = avoideeUnit->moveType->IsPushResistant();
+		crowdNeighbors.push_back(neighbor);
 	}
 
+	crowdSolver.SolveUnitInArray(crowdFrame, crowdNeighbors.data(), crowdNeighbors.size(), 0);
+	crowdSpeedScale = Clamp(crowdFrame.adjustment.speedScale, crowdConfig.minimumSpeedScale, 1.0f);
 
-	// use a weighted combination of the desired- and the avoidance-directions
-	// also linearly smooth it using the vector calculated the previous frame
-	avoidanceDir = (mix(desiredDir, avoidanceVec, DESIRED_DIR_WEIGHT)).SafeNormalize();
+	float3 avoidanceDir = crowdFrame.adjustment.velocity;
+	if (avoidanceDir.SqLength2D() <= 1e-6f)
+		avoidanceDir = desiredDir;
+	avoidanceDir.SafeNormalize();
+
+	static constexpr float LAST_DIR_MIX_ALPHA = 0.7f;
 	avoidanceDir = (mix(avoidanceDir, lastAvoidanceDir, LAST_DIR_MIX_ALPHA)).SafeNormalize();
 
 	if (DEBUG_DRAWING_ENABLED) {
 		if (selectedUnitsHandler.selectedUnits.find(owner->id) != selectedUnitsHandler.selectedUnits.end()) {
 			const float3 p0 = owner->pos + (    UpVector * 20.0f);
-			const float3 p1 =         p0 + (avoidanceVec * 40.0f);
+			const float3 p1 =         p0 + (crowdFrame.adjustment.velocityDelta * 40.0f);
 			const float3 p2 =         p0 + (avoidanceDir * 40.0f);
 
 			const int avFigGroupID = geometricObjects->AddLine(p0, p1, 8.0f, 1, 4);
@@ -1682,8 +1634,6 @@ void CGroundMoveType::StartEngine(bool callScript) {
 			owner->script->StartMoving(reversing);
 		}
 	}
-
-	nextObstacleAvoidanceFrame = gs->frameNum;
 }
 
 void CGroundMoveType::StopEngine(bool callScript, bool hardStop) {
