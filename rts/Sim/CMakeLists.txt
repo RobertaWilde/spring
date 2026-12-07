@@ -24,6 +24,7 @@ add_library(engineSim STATIC EXCLUDE_FROM_ALL
 	Misc/ModInfo.cpp
 	Misc/NanoPieceCache.cpp
 	Misc/QuadField.cpp
+	Misc/RangeSkillHitSet.cpp
 	Misc/Resource.cpp
 	Misc/ResourceHandler.cpp
 	Misc/ResourceMapAnalyzer.cpp
