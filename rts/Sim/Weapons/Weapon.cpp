@@ -44,6 +44,7 @@ CR_REG_METADATA(CWeapon, (
 	CR_MEMBER(reaimTime),
 	CR_MEMBER(reloadTime),
 	CR_MEMBER(reloadStatus),
+	CR_MEMBER(reloadStartFrame),
 
 	CR_MEMBER(salvoDelay),
 	CR_MEMBER(salvoSize),
@@ -124,6 +125,7 @@ CWeapon::CWeapon(CUnit* owner, const WeaponDef* def):
 	reaimTime(GAME_SPEED >> 1),
 	reloadTime(1),
 	reloadStatus(0),
+	reloadStartFrame(0),
 
 	salvoDelay(0),
 	salvoSize(1),
@@ -437,7 +439,9 @@ void CWeapon::UpdateFire()
 		eventHandler.StockpileChanged(owner, this, oldCount);
 	}
 
-	reloadStatus = gs->frameNum + int(reloadTime / owner->reloadSpeed);
+	const int reloadPeriod = std::max(1, int(reloadTime / owner->reloadSpeed));
+	reloadStartFrame = gs->frameNum;
+	reloadStatus = reloadStartFrame + reloadPeriod;
 
 	salvoLeft = salvoSize;
 	nextSalvo = gs->frameNum;

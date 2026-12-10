@@ -494,3 +494,24 @@ add_test(NAME testEngine COMMAND ${CMAKE_BINARY_DIR}/spring${CMAKE_EXECUTABLE_SU
 
 
 add_subdirectory(headercheck)
+
+################################################################################
+### SkillCooldownPanel
+	set(test_name SkillCooldownPanel)
+	set(test_src
+		"${CMAKE_CURRENT_SOURCE_DIR}/engine/Sim/Misc/testSkillCooldownPanel.cpp"
+	)
+	set(test_libs
+		test_Log
+	)
+	set(test_flags NOT_USING_CREG NOT_USING_STREFLOP BUILDING_AI)
+	add_spring_test(${test_name} "${test_src}" "${test_libs}" "${test_flags}")
+
+	add_executable(bench_SkillCooldownPanel EXCLUDE_FROM_ALL
+		"${CMAKE_CURRENT_SOURCE_DIR}/engine/Sim/Misc/benchSkillCooldownPanel.cpp"
+	)
+	target_include_directories(bench_SkillCooldownPanel PRIVATE
+		"${ENGINE_SOURCE_DIR}"
+	)
+	target_compile_features(bench_SkillCooldownPanel PRIVATE cxx_std_17)
+	add_dependencies(tests bench_SkillCooldownPanel)

@@ -183,7 +183,9 @@ void CBeamLaser::UpdateSweep()
 	// FIXME:
 	//   reloadStatus is normally only set in UpdateFire and only if CanFire
 	//   (which is not true during sweeping, the integration should be better)
-	reloadStatus = gs->frameNum + int(reloadTime / owner->reloadSpeed);
+	const int reloadPeriod = std::max(1, int(reloadTime / owner->reloadSpeed));
+	reloadStartFrame = gs->frameNum;
+	reloadStatus = reloadStartFrame + reloadPeriod;
 }
 
 void CBeamLaser::Update()

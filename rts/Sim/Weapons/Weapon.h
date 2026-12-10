@@ -141,6 +141,7 @@ public:
 
 	int reloadTime;                         // time between successive fires in ticks
 	int reloadStatus;                       // next tick the weapon can fire again
+	int reloadStartFrame;                   // frame the current reload interval started
 
 	int salvoDelay;                         // delay between shots in a salvo
 	int salvoSize;                          // number of shots in a salvo

@@ -67,6 +67,7 @@
 #include "Sim/Units/Scripts/UnitScript.h"
 #include "Sim/Weapons/PlasmaRepulser.h"
 #include "Sim/Weapons/Weapon.h"
+#include "Sim/Weapons/WeaponCooldownPanel.h"
 #include "Sim/Weapons/WeaponDefHandler.h"
 #include "System/bitops.h"
 #include "System/SpringMath.h"
@@ -3434,6 +3435,19 @@ int LuaSyncedRead::GetUnitWeaponState(lua_State* L)
 		case hashString("reloadState"):
 		case hashString("reloadFrame"): {
 			lua_pushnumber(L, weapon->reloadStatus);
+		} break;
+
+		case hashString("remainingFrames"): {
+			lua_pushinteger(L, SkillCooldown::ProjectWeaponCooldown(*weapon, gs->frameNum).remainingFrames);
+		} break;
+		case hashString("remainingSeconds"): {
+			lua_pushnumber(L, SkillCooldown::ProjectWeaponCooldown(*weapon, gs->frameNum).remainingSeconds);
+		} break;
+		case hashString("reloadProgress"): {
+			lua_pushnumber(L, SkillCooldown::ProjectWeaponCooldown(*weapon, gs->frameNum).elapsedRatio);
+		} break;
+		case hashString("reloadCompletionPercent"): {
+			lua_pushinteger(L, SkillCooldown::ProjectWeaponCooldown(*weapon, gs->frameNum).completionPercent);
 		} break;
 
 		case hashString("reloadTime"): {

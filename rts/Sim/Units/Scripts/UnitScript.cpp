@@ -1195,6 +1195,7 @@ int CUnitScript::GetUnitVal(int val, int p1, int p2, int p3, int p4)
 			CWeapon* w = unit->weapons[np1 - 1];
 			const int old = w->reloadStatus;
 			w->reloadStatus = p2;
+			w->reloadStartFrame = gs->frameNum;
 			return old;
 		}
 

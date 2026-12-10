@@ -14,8 +14,10 @@
 #include "Sim/MoveTypes/MoveType.h"
 #include "Sim/Units/Unit.h"
 #include "Sim/Weapons/Weapon.h"
+#include "Sim/Weapons/WeaponCooldownPanel.h"
 #include "Sim/Weapons/WeaponDef.h"
 #include "Sim/Misc/GlobalSynced.h"
+#include "Sim/Misc/GlobalConstants.h"
 #include "System/SpringMath.h"
 
 #include <cmath>
@@ -173,7 +175,9 @@ void HUDDrawer::DrawWeaponStates(const CUnit* unit)
 		}
 		if (w->reloadStatus > gs->frameNum) {
 			font->SetTextColor(0.8f, 0.2f, 0.2f, 0.8f);
-			font->glFormat(-0.9f * 0.5f + 0.5f, yPos * 0.5f + 0.5f, fontSize, FONT_SCALE | FONT_NORM | FONT_BUFFERED, "%s: Reloading (%i%%)", wd->description.c_str(), 100 - std::roundf(100.0f * (w->reloadStatus - gs->frameNum) / int(w->reloadTime / unit->reloadSpeed)));
+			const SkillCooldown::CooldownSnapshot cooldown =
+				SkillCooldown::ProjectWeaponCooldown(*w, gs->frameNum, GAME_SPEED);
+			font->glFormat(-0.9f * 0.5f + 0.5f, yPos * 0.5f + 0.5f, fontSize, FONT_SCALE | FONT_NORM | FONT_BUFFERED, "%s: Reloading (%i%%)", wd->description.c_str(), cooldown.completionPercent);
 			continue;
 		}
 		if (!w->angleGood) {

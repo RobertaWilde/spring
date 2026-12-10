@@ -1623,6 +1623,7 @@ static bool SetSingleUnitWeaponState(lua_State* L, CWeapon* weapon, int index)
 		case hashString("reloadState"):
 		case hashString("reloadFrame"): {
 			weapon->reloadStatus = lua_toint(L, index + 1);
+			weapon->reloadStartFrame = gs->frameNum;
 		} break;
 
 		case hashString("reloadTime"): {
