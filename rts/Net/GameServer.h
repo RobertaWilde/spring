@@ -21,6 +21,7 @@
 #include "System/GlobalRNG.h"
 #include "System/Misc/SpringTime.h"
 #include "System/Threading/SpringThreading.h"
+#include "Net/CommandQueueValidator.h"
 
 /**
  * "player" number for GameServer-generated messages
@@ -160,6 +161,8 @@ private:
 	void UpdateLoop();
 	void Update();
 	void ProcessPacket(const unsigned playerNum, std::shared_ptr<const netcode::RawPacket> packet);
+	void HandleNetCommandPacket(std::shared_ptr<const netcode::RawPacket> packet, unsigned playerNum);
+	void LogCommandQueueRejection(const netcode::RejectionEvent& event);
 	void CheckSync();
 	void HandleConnectionAttempts();
 	void ServerReadNet();
@@ -236,6 +239,8 @@ private:
 	spring_time lastPlayerInfo = spring_notime;
 	spring_time lastUpdate = spring_notime;
 	spring_time lastBandwidthUpdate = spring_notime;
+	spring_time lastCommandRejectionLogTime = spring_notime;
+	std::uint64_t commandRejectionSuppressedLogs = 0;
 
 	float modGameTime = 0.0f;
 	float gameTime = 0.0f;
@@ -288,6 +293,7 @@ private:
 	std::unique_ptr<CDemoReader> demoReader;
 	std::unique_ptr<CDemoRecorder> demoRecorder;
 	std::unique_ptr<AutohostInterface> hostif;
+	std::unique_ptr<netcode::CommandQueueValidator> commandQueueValidator;
 
 	CGlobalUnsyncedRNG rng;
 	spring::thread thread;

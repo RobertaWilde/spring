@@ -494,3 +494,27 @@ add_test(NAME testEngine COMMAND ${CMAKE_BINARY_DIR}/spring${CMAKE_EXECUTABLE_SU
 
 
 add_subdirectory(headercheck)
+
+################################################################################
+### CommandQueueValidator
+add_spring_test(
+	CommandQueueValidator
+	"${CMAKE_CURRENT_SOURCE_DIR}/engine/Net/testCommandQueueValidator.cpp"
+	""
+	""
+)
+add_dependencies(tests test_CommandQueueValidator)
+
+add_executable(bench_CommandQueueValidator EXCLUDE_FROM_ALL
+	"${CMAKE_CURRENT_SOURCE_DIR}/engine/Net/benchCommandQueueValidator.cpp"
+	"${ENGINE_SOURCE_DIR}/System/Net/LoopbackConnection.cpp"
+	"${ENGINE_SOURCE_DIR}/System/Net/UnpackPacket.cpp"
+	"${ENGINE_SOURCE_DIR}/Sim/Units/CommandAI/Command.cpp"
+)
+target_include_directories(bench_CommandQueueValidator PRIVATE "${ENGINE_SOURCE_DIR}")
+target_compile_definitions(bench_CommandQueueValidator PRIVATE
+	NOT_USING_CREG
+	NOT_USING_STREFLOP
+	BUILDING_AI
+)
+target_link_libraries(bench_CommandQueueValidator Threads::Threads)

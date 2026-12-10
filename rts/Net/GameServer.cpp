@@ -128,6 +128,26 @@ decltype(CGameServer::commandBlacklist) CGameServer::commandBlacklist{
 
 CGameServer* gameServer = nullptr;
 
+namespace {
+
+netcode::CommandQueueValidatorConfig MakeCommandQueueValidatorConfig()
+{
+	netcode::CommandQueueValidatorConfig config;
+	config.maxQueueSize = 4096;
+	config.maxPerSourceQueue = 256;
+	config.maxDedupEntries = 16384;
+	config.maxRetainedRejections = 128;
+	config.duplicateWindowMs = 1000;
+	config.rate.burstPerSource = 512;
+	config.rate.refillPerSecondPerSource = 512;
+	config.validation.maxSourceId = static_cast<std::uint32_t>(MAX_PLAYERS - 1);
+	config.validation.maxParameters = netcode::CommandQueueValidator::ABSOLUTE_MAX_PARAMETERS;
+	config.validation.maxAbsParameter = 1.0e7f;
+	return config;
+}
+
+} // namespace
+
 CGameServer::CGameServer(
 	const std::shared_ptr<const ClientSetup> newClientSetup,
 	const std::shared_ptr<const    GameData> newGameData,
@@ -139,6 +159,13 @@ CGameServer::CGameServer(
 	myClientSetup = newClientSetup;
 	myGameData = newGameData;
 	myGameSetup = newGameSetup;
+
+	commandQueueValidator = std::make_unique<netcode::CommandQueueValidator>(
+		MakeCommandQueueValidatorConfig(),
+		[this](const netcode::RejectionEvent& event) {
+			LogCommandQueueRejection(event);
+		}
+	);
 
 	Initialize();
 }
@@ -1178,24 +1205,7 @@ void CGameServer::ProcessPacket(const unsigned playerNum, std::shared_ptr<const 
 		}
 
 		case NETMSG_COMMAND:
-			try {
-				netcode::UnpackPacket pckt(packet, 3);
-				unsigned char playerNum;
-				pckt >> playerNum;
-				if (playerNum != a) {
-					Message(spring::format(WrongPlayer, msgCode, a, (unsigned)playerNum));
-					break;
-				}
-
-				#ifndef ALLOW_DEMO_GODMODE
-				if (demoReader == nullptr)
-				#endif
-				{
-					Broadcast(packet); //forward data
-				}
-			} catch (const netcode::UnpackPacketException& ex) {
-				Message(spring::format("Player %s sent invalid Command: %s", players[a].name.c_str(), ex.what()));
-			}
+			HandleNetCommandPacket(packet, a);
 			break;
 
 		case NETMSG_SELECT:
