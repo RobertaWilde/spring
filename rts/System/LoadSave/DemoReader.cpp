@@ -17,6 +17,7 @@ CONFIG(bool, DisableDemoVersionCheck).defaultValue(false).description("Allow to 
 
 #include <array>
 #include <climits>
+#include <limits>
 #include <stdexcept>
 #include <cassert>
 #include <cstring>
@@ -100,12 +101,56 @@ CDemoReader::CDemoReader(const std::string& filename, float curTime): playbackDe
 		bytesRemaining = playbackDemoSize - curPos;
 	}
 	playbackDemo->Seek(curPos);
+
+	LoadReplayState();
 }
 
 
 CDemoReader::~CDemoReader()
 {
 	delete playbackDemo;
+}
+
+
+void CDemoReader::LoadReplayState()
+{
+	constexpr std::size_t footerSize = ReplayState::Journal::FOOTER_SIZE;
+
+	if (playbackDemoSize < static_cast<int>(footerSize))
+		return;
+
+	const int streamPos = playbackDemo->GetPos();
+	std::uint8_t footer[footerSize] = {};
+
+	playbackDemo->Seek(playbackDemoSize - static_cast<int>(footerSize), std::ios::beg);
+	const bool footerRead = playbackDemo->Read(reinterpret_cast<char*>(footer), footerSize) == footerSize;
+
+	std::uint64_t offset = 0;
+	std::uint64_t size = 0;
+	if (!footerRead || !ReplayState::Journal::DecodeFooter(footer, footerSize, offset, size)) {
+		playbackDemo->Seek(streamPos, std::ios::beg);
+		return;
+	}
+
+	if (
+		offset >= static_cast<std::uint64_t>(playbackDemoSize) ||
+		size > static_cast<std::uint64_t>(playbackDemoSize) ||
+		size > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
+		(offset + size) > static_cast<std::uint64_t>(playbackDemoSize - static_cast<int>(footerSize))
+	) {
+		playbackDemo->Seek(streamPos, std::ios::beg);
+		return;
+	}
+
+	std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
+	playbackDemo->Seek(static_cast<int>(offset), std::ios::beg);
+	const int bytesRead = (size == 0) ? 0 : playbackDemo->Read(reinterpret_cast<char*>(data.data()), static_cast<int>(size));
+	const bool dataRead = (bytesRead == static_cast<int>(size));
+
+	if (!dataRead || !replayJournal.Deserialize(data.data(), data.size()))
+		replayJournal.Clear();
+
+	playbackDemo->Seek(streamPos, std::ios::beg);
 }
 
 

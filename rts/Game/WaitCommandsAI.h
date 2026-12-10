@@ -31,6 +31,7 @@ class CWaitCommandsAI {
 		CWaitCommandsAI();
 		~CWaitCommandsAI();
 
+		void Reset();
 		void Update();
 		void DrawCommands() const;
 
@@ -82,6 +83,7 @@ class CWaitCommandsAI {
 			public:
 				static KeyType GetKeyFromFloat(float f);
 				static float GetFloatFromKey(KeyType k);
+				static void ResetKeySource() { keySource = 0; }
 			protected:
 				Wait(float code);
 				enum WaitState {

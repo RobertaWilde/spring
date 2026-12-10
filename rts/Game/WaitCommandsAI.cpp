@@ -98,6 +98,26 @@ CWaitCommandsAI::~CWaitCommandsAI()
 }
 
 
+void CWaitCommandsAI::Reset()
+{
+	std::vector<Wait*> waits;
+	waits.reserve(waitMap.size() + unackedMap.size());
+
+	for (const auto& pair: waitMap)
+		waits.push_back(pair.second);
+	for (const auto& pair: unackedMap)
+		waits.push_back(pair.second);
+
+	spring::clear_unordered_map(waitMap);
+	spring::clear_unordered_map(unackedMap);
+
+	for (Wait* wait: waits)
+		delete wait;
+
+	Wait::ResetKeySource();
+}
+
+
 void CWaitCommandsAI::Update()
 {
 //	if ((gs->frameNum % GAME_SPEED) == 0) printf("Waits: %i\n", waitMap.size()); // FIXME

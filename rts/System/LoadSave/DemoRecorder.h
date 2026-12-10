@@ -8,6 +8,7 @@
 #include <zlib.h>
 
 #include "Demo.h"
+#include "ReplayState.h"
 #include "Game/Players/PlayerStatistics.h"
 #include "Sim/Misc/TeamStatistics.h"
 
@@ -38,6 +39,7 @@ public:
 		std::swap(playerStats, r.playerStats);
 		std::swap(teamStats, r.teamStats);
 		std::swap(winningAllyTeams, r.winningAllyTeams);
+		std::swap(replayJournal, r.replayJournal);
 
 		std::swap(isServerDemo, r.isServerDemo);
 		return *this;
@@ -62,12 +64,19 @@ public:
 	void SetTeamStats(int teamNum, const std::vector<TeamStatistics>& stats);
 	void SetWinningAllyTeams(const std::vector<unsigned char>& winningAllyTeams);
 
+	void RecordReplayState(int frameNum, const std::vector<ReplayState::UnitState>& states) {
+		replayJournal.RecordFrame(frameNum, states);
+	}
+	bool HasReplayState() const { return !replayJournal.Empty(); }
+	const ReplayState::Journal& GetReplayStateJournal() const { return replayJournal; }
+
 private:
 	unsigned int WriteFileHeader(bool updateStreamLength);
 	void SetFileHeader();
 	void WritePlayerStats();
 	void WriteTeamStats();
 	void WriteWinnerList();
+	void WriteReplayState();
 	void WriteDemoFile();
 
 private:
@@ -76,6 +85,7 @@ private:
 	std::vector<PlayerStatistics> playerStats;
 	std::vector< std::vector<TeamStatistics> > teamStats;
 	std::vector<unsigned char> winningAllyTeams;
+	ReplayState::Journal replayJournal;
 
 	bool isServerDemo = false;
 };

@@ -2,6 +2,8 @@
 
 #include "Rendering/GL/myGL.h"
 
+#include <memory>
+
 #include "Game.h"
 #include "Camera.h"
 #include "CameraHandler.h"
@@ -115,6 +117,7 @@
 #include "System/FileSystem/FileSystem.h"
 #include "System/LoadSave/LoadSaveHandler.h"
 #include "System/LoadSave/DemoRecorder.h"
+#include "System/LoadSave/DemoReader.h"
 #include "System/Log/ILog.h"
 #include "System/Platform/Misc.h"
 #include "System/Platform/Watchdog.h"
@@ -255,6 +258,7 @@ CGame::CGame(const std::string& mapFileName, const std::string& modFileName, ILo
 	gameCommandConsole.ResetState();
 
 	envResHandler.ResetState();
+	waitCommandsAI.Reset();
 
 	modInfo.Init(modFileName);
 
@@ -1178,6 +1182,9 @@ bool CGame::UpdateUnsynced(const spring_time currentTime)
 		lastFrameTime = currentTime;
 	}
 
+	if (gameServer != nullptr && gameServer->GetDemoReader() != nullptr)
+		globalRendering->timeOffset = 0.0f;
+
 	if ((currentTime - frameStartTime).toMilliSecsf() >= 1000.0f) {
 		globalRendering->FPS = (numDrawFrames * 1000.0f) / std::max(0.01f, (currentTime - frameStartTime).toMilliSecsf());
 
@@ -1527,6 +1534,7 @@ void CGame::SimFrame() {
 		mapDamage->Update();
 		pathManager->Update();
 		unitHandler.Update();
+		ApplyReplayState();
 		projectileHandler.Update();
 		featureHandler.Update();
 		{
@@ -1563,10 +1571,178 @@ void CGame::SimFrame() {
 	}
 
 	// useful for desync-debugging (enter instead of -1 start & end frame of the range you want to debug)
+	CorrectReplayPositions();
+	RecordReplayState();
 	DumpState(-1, -1, 1);
 
 	ASSERT_SYNCED(gsRNG.GetGenState());
 	LEAVE_SYNCED_CODE();
+}
+
+
+bool CGame::HasReplayState() const
+{
+	if (gameServer == nullptr)
+		return false;
+
+	const std::unique_ptr<CDemoReader>& reader = gameServer->GetDemoReader();
+	return (reader != nullptr && reader->HasReplayState());
+}
+
+
+void CGame::ApplyReplayState()
+{
+	if (!HasReplayState())
+		return;
+
+	gameServer->GetDemoReader()->GetReplayStateJournal().VisitFrame(gs->frameNum, [](const ReplayState::UnitState& state) {
+		CUnit* unit = unitHandler.GetUnit(state.unitID);
+		if (unit == nullptr)
+			return;
+
+		const bool posChanged =
+			!ReplayState::BitsEqual(unit->pos.x, state.pos[0]) ||
+			!ReplayState::BitsEqual(unit->pos.y, state.pos[1]) ||
+			!ReplayState::BitsEqual(unit->pos.z, state.pos[2]);
+		const bool speedChanged =
+			!ReplayState::BitsEqual(unit->speed.x, state.speed[0]) ||
+			!ReplayState::BitsEqual(unit->speed.y, state.speed[1]) ||
+			!ReplayState::BitsEqual(unit->speed.z, state.speed[2]) ||
+			!ReplayState::BitsEqual(unit->speed.w, state.speed[3]);
+		const bool dirsChanged =
+			!ReplayState::BitsEqual(unit->frontdir.x, state.frontDir[0]) ||
+			!ReplayState::BitsEqual(unit->frontdir.y, state.frontDir[1]) ||
+			!ReplayState::BitsEqual(unit->frontdir.z, state.frontDir[2]) ||
+			!ReplayState::BitsEqual(unit->updir.x, state.upDir[0]) ||
+			!ReplayState::BitsEqual(unit->updir.y, state.upDir[1]) ||
+			!ReplayState::BitsEqual(unit->updir.z, state.upDir[2]) ||
+			!ReplayState::BitsEqual(unit->rightdir.x, state.rightDir[0]) ||
+			!ReplayState::BitsEqual(unit->rightdir.y, state.rightDir[1]) ||
+			!ReplayState::BitsEqual(unit->rightdir.z, state.rightDir[2]);
+		const bool headingChanged = (unit->heading != state.heading);
+		const bool facingChanged = (unit->buildFacing != state.buildFacing);
+
+		unit->preFramePos.x = state.pos[0];
+		unit->preFramePos.y = state.pos[1];
+		unit->preFramePos.z = state.pos[2];
+
+		if (!posChanged && !speedChanged && !dirsChanged && !headingChanged && !facingChanged)
+			return;
+		if (posChanged)
+			unit->UnBlock();
+
+		if (posChanged) {
+			unit->pos.x = state.pos[0];
+			unit->pos.y = state.pos[1];
+			unit->pos.z = state.pos[2];
+		}
+		if (speedChanged) {
+			unit->speed.x = state.speed[0];
+			unit->speed.y = state.speed[1];
+			unit->speed.z = state.speed[2];
+			unit->speed.w = state.speed[3];
+		}
+		if (dirsChanged) {
+			unit->frontdir.x = state.frontDir[0];
+			unit->frontdir.y = state.frontDir[1];
+			unit->frontdir.z = state.frontDir[2];
+			unit->updir.x = state.upDir[0];
+			unit->updir.y = state.upDir[1];
+			unit->updir.z = state.upDir[2];
+			unit->rightdir.x = state.rightDir[0];
+			unit->rightdir.y = state.rightDir[1];
+			unit->rightdir.z = state.rightDir[2];
+		}
+		if (headingChanged)
+			unit->heading = state.heading;
+		if (facingChanged)
+			unit->buildFacing = state.buildFacing;
+		if (posChanged || dirsChanged)
+			unit->UpdateMidAndAimPos();
+
+		if (posChanged) {
+			unit->Block();
+			quadField.MovedUnit(unit);
+		}
+	});
+}
+
+
+void CGame::CorrectReplayPositions()
+{
+	if (!HasReplayState())
+		return;
+
+	gameServer->GetDemoReader()->GetReplayStateJournal().VisitFrame(gs->frameNum, [](const ReplayState::UnitState& state) {
+		CUnit* unit = unitHandler.GetUnit(state.unitID);
+		if (unit == nullptr)
+			return;
+		if (
+			ReplayState::BitsEqual(unit->pos.x, state.pos[0]) &&
+			ReplayState::BitsEqual(unit->pos.y, state.pos[1]) &&
+			ReplayState::BitsEqual(unit->pos.z, state.pos[2])
+		) {
+			return;
+		}
+
+		unit->pos.x = state.pos[0];
+		unit->pos.y = state.pos[1];
+		unit->pos.z = state.pos[2];
+		unit->preFramePos.x = state.pos[0];
+		unit->preFramePos.y = state.pos[1];
+		unit->preFramePos.z = state.pos[2];
+		unit->UpdateMidAndAimPos();
+	});
+}
+
+
+void CGame::RecordReplayState()
+{
+	CDemoRecorder* clientRecorder = (clientNet != nullptr) ? clientNet->GetDemoRecorder() : nullptr;
+	CDemoRecorder* serverRecorder = (gameServer != nullptr) ? gameServer->GetDemoRecorder().get() : nullptr;
+
+	if (
+		(clientRecorder == nullptr || !clientRecorder->IsValid()) &&
+		(serverRecorder == nullptr || !serverRecorder->IsValid())
+	) {
+		return;
+	}
+
+	const std::vector<CUnit*>& units = unitHandler.GetActiveUnits();
+	std::vector<ReplayState::UnitState> states;
+	states.reserve(units.size());
+
+	for (const CUnit* unit: units) {
+		if (unit == nullptr)
+			continue;
+
+		ReplayState::UnitState state;
+		state.unitID = unit->id;
+		state.pos[0] = unit->pos.x;
+		state.pos[1] = unit->pos.y;
+		state.pos[2] = unit->pos.z;
+		state.speed[0] = unit->speed.x;
+		state.speed[1] = unit->speed.y;
+		state.speed[2] = unit->speed.z;
+		state.speed[3] = unit->speed.w;
+		state.frontDir[0] = unit->frontdir.x;
+		state.frontDir[1] = unit->frontdir.y;
+		state.frontDir[2] = unit->frontdir.z;
+		state.upDir[0] = unit->updir.x;
+		state.upDir[1] = unit->updir.y;
+		state.upDir[2] = unit->updir.z;
+		state.rightDir[0] = unit->rightdir.x;
+		state.rightDir[1] = unit->rightdir.y;
+		state.rightDir[2] = unit->rightdir.z;
+		state.heading = unit->heading;
+		state.buildFacing = unit->buildFacing;
+		states.push_back(state);
+	}
+
+	if (clientRecorder != nullptr && clientRecorder->IsValid())
+		clientRecorder->RecordReplayState(gs->frameNum, states);
+	if (serverRecorder != nullptr && serverRecorder->IsValid() && serverRecorder != clientRecorder)
+		serverRecorder->RecordReplayState(gs->frameNum, states);
 }
 
 

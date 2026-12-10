@@ -51,6 +51,7 @@ CDemoRecorder::~CDemoRecorder()
 	WriteWinnerList();
 	WritePlayerStats();
 	WriteTeamStats();
+	WriteReplayState();
 	WriteFileHeader(true);
 	WriteDemoFile();
 }
@@ -213,6 +214,20 @@ void CDemoRecorder::SetWinningAllyTeams(const std::vector<unsigned char>& winnin
 {
 	fileHeader.winningAllyTeamsSize = (winningAllyTeamIDs.size() * sizeof(unsigned char));
 	winningAllyTeams = winningAllyTeamIDs;
+}
+
+void CDemoRecorder::WriteReplayState()
+{
+	if (replayJournal.Empty())
+		return;
+
+	const std::vector<std::uint8_t> data = replayJournal.Serialize();
+	const std::uint64_t offset = demoStreams[isServerDemo].size();
+	std::uint8_t footer[ReplayState::Journal::FOOTER_SIZE] = {};
+	ReplayState::Journal::EncodeFooter(offset, data.size(), footer);
+
+	demoStreams[isServerDemo].append(reinterpret_cast<const char*>(data.data()), data.size());
+	demoStreams[isServerDemo].append(reinterpret_cast<const char*>(footer), sizeof(footer));
 }
 
 /** @brief Write DemoFileHeader

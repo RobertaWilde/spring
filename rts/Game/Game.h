@@ -108,6 +108,10 @@ private:
 	void DrawInputReceivers();
 	void DrawInputText();
 	void DrawInterfaceWidgets();
+	void RecordReplayState();
+	void ApplyReplayState();
+	void CorrectReplayPositions();
+	bool HasReplayState() const;
 
 	/// Format and display a chat message received over network
 	void HandleChatMsg(const ChatMessage& msg);

@@ -40,6 +40,9 @@
  *         CTeam::Statistics for each team.
  *       - Array of all CTeam::Statistics (total number of items is the
  *         sum of the elements in the array of dwords).
+ *   - Optional replay-state footer:
+ *     - Serialized ReplayState::Journal blob
+ *     - "RPSJNL01", uint64_t blob offset, uint64_t blob size
  *
  * The header is designed to be extensible: it contains a version field and a
  * headerSize field to support this. The version field is a major version number
