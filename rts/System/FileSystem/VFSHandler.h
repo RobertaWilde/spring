@@ -4,6 +4,7 @@
 #define _VFS_HANDLER_H
 
 #include <array>
+#include <memory>
 #include <string>
 #include <vector>
 #include <cinttypes>
@@ -159,14 +160,15 @@ public:
 	void SwapArchiveSections(Section src, Section dst);
 
 private:
-	typedef std::pair<std::string, IArchive*> FileEntry;
+	typedef std::shared_ptr<IArchive> ArchivePtr;
+	typedef std::pair<std::string, ArchivePtr> FileEntry;
 
 	std::string GetNormalizedPath(const std::string& rawPath);
-	IArchive* GetFileData(const std::string& normalizedFilePath, Section section) const;
+	ArchivePtr GetFileData(const std::string& normalizedFilePath, Section section) const;
 
 private:
 	std::array<std::vector<FileEntry>, Section::Count> files;
-	std::array<spring::unordered_map<std::string, IArchive*>, Section::Count> archives;
+	std::array<spring::unordered_map<std::string, ArchivePtr>, Section::Count> archives;
 
 	const char* vfsName = "";
 

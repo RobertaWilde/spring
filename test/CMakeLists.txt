@@ -270,6 +270,19 @@ endif ()
 		)
 	add_spring_test(${test_name} "${test_src}" "${test_libs}" "")
 	add_dependencies(test_${test_name} generateVersionFiles)
+
+################################################################################
+### VFS archive lifecycle
+	set(test_name VFSArchiveLifecycle)
+	set(test_src
+			"${CMAKE_CURRENT_SOURCE_DIR}/engine/System/FileSystem/testVFSArchiveLifecycle.cpp"
+			"${ENGINE_SOURCE_DIR}/System/FileSystem/VFSHandler.cpp"
+		)
+	set(test_libs
+			""
+		)
+	add_spring_test(${test_name} "${test_src}" "${test_libs}" "")
+
 ################################################################################
 ### LuaSocketRestrictions
 	set(test_name LuaSocketRestrictions)

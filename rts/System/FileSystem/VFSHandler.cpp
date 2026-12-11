@@ -30,7 +30,9 @@ LOG_REGISTER_SECTION_GLOBAL(LOG_SECTION_VFS)
 
 // GetFileData can be called on a thread other than main (e.g. sound) via
 // FileHandler::Open, while {Add,Remove}Archive are reached from multiple
-// places including LuaVFS
+// places including LuaVFS. Archive pointers are handed out as shared leases:
+// I/O may run without the VFS lock and an archive can not be destroyed before
+// the last reader releases it.
 static spring::recursive_mutex vfsMutex;
 
 
@@ -124,7 +126,11 @@ bool CVFSHandler::HasArchive(const std::string& archiveName, Section archiveSect
 {
 	std::lock_guard<decltype(vfsMutex)> lck(vfsMutex);
 
-	return (!archiveName.empty() && archives[archiveSection].find(GetArchivePath(archiveName)) != archives[archiveSection].end());
+	if (archiveName.empty())
+		return false;
+
+	const auto it = archives[archiveSection].find(GetArchivePath(archiveName));
+	return (it != archives[archiveSection].end() && it->second != nullptr);
 }
 
 
@@ -145,31 +151,43 @@ bool CVFSHandler::AddArchive(const std::string& archiveName, bool overwrite)
 	assert(!archivePath.empty());
 	assert(rawSection < Section::Count);
 
-	// populate files from stashed archive if possible, but
-	// exclude directory archives which should only ever be
-	// used for development purposes anyway
-	IArchive* ar = archives[tmpSection][archivePath];
+	// populate files from a stashed archive if possible, but exclude
+	// directory archives which should only ever be used for development
+	ArchivePtr ar;
+	ArchivePtr tmpArchive;
+
+	const auto rawIt = archives[rawSection].find(archivePath);
+	const auto tmpIt = archives[tmpSection].find(archivePath);
+	if (tmpIt != archives[tmpSection].end()) {
+		tmpArchive = std::move(tmpIt->second);
+		archives[tmpSection].erase(tmpIt);
+
+		if (tmpArchive->GetType() != ARCHIVE_TYPE_SDD)
+			ar = std::move(tmpArchive);
+	}
 
 	LOG_L(L_INFO, "[%s::%s<this=%p>(arName=\"%s\", overwrite=%s)] section=%d cached=%d", vfsName, __func__, this, archiveName.c_str(), overwrite ? "true" : "false", rawSection, ar != nullptr);
 
-	if (dynamic_cast<CDirArchive*>(ar) != nullptr)
-		spring::SafeDelete(ar);
-
 	if (ar == nullptr) {
-		archives[tmpSection].erase(archivePath);
+		if (rawIt != archives[rawSection].end())
+			ar = rawIt->second;
 
-		if ((ar = archives[rawSection][archivePath]) == nullptr) {
-			// remove the entry created by operator[]
-			archives[rawSection].erase(archivePath);
+		if (ar == nullptr) {
+			IArchive* openedArchive = archiveLoader.OpenArchive(archivePath);
 
-			if ((ar = archiveLoader.OpenArchive(archivePath)) == nullptr) {
+			if (openedArchive == nullptr) {
 				LOG_L(L_ERROR, "[%s::%s<this=%p>] failed to open archive '%s' (path '%s', type %d)", vfsName, __func__, this, archiveName.c_str(), archivePath.c_str(), archiveData.GetModType());
 				return false;
 			}
 
-			archives[rawSection].emplace(archivePath, ar);
+			ar.reset(openedArchive);
 		}
 	}
+
+	if (rawIt != archives[rawSection].end())
+		archives[rawSection].erase(rawIt);
+
+	archives[rawSection].emplace(archivePath, ar);
 
 
 	files[Section::Temp].clear();
@@ -210,14 +228,27 @@ bool CVFSHandler::AddArchive(const std::string& archiveName, bool overwrite)
 
 bool CVFSHandler::AddArchiveWithDeps(const std::string& archiveName, bool overwrite)
 {
+	std::lock_guard<decltype(vfsMutex)> lck(vfsMutex);
+
 	const std::vector<std::string> ars = std::move(archiveScanner->GetAllArchivesUsedBy(archiveName));
 
 	if (ars.empty())
 		throw content_error("[AddArchiveWithDeps] could not find any archives for '" + archiveName + "'.");
 
-	for (const std::string& depArchiveName: ars) {
-		if (!AddArchive(depArchiveName, overwrite))
-			throw content_error("[AddArchiveWithDeps] failed loading archive '" + depArchiveName + "', dependency of '" + archiveName + "'.");
+	// A scene switch is all-or-nothing: dependencies loaded before a
+	// failure must not remain visible to readers of the previous scene.
+	auto filesSnapshot = files;
+	auto archivesSnapshot = archives;
+
+	try {
+		for (const std::string& depArchiveName: ars) {
+			if (!AddArchive(depArchiveName, overwrite))
+				throw content_error("[AddArchiveWithDeps] failed loading archive '" + depArchiveName + "', dependency of '" + archiveName + "'.");
+		}
+	} catch (...) {
+		files.swap(filesSnapshot);
+		archives.swap(archivesSnapshot);
+		throw;
 	}
 
 	return true;
@@ -241,17 +272,26 @@ bool CVFSHandler::RemoveArchive(const std::string& archiveName)
 
 	LOG_L(L_INFO, "[%s::%s<this=%p>(archiveName=\"%s\")][1] section=%d", vfsName, __func__, this, archivePath.c_str(), section);
 
-	const auto it = archives[section].find(archivePath);
+	ArchivePtr ar;
 
-	if (it == archives[section].end())
-		return true;
+	const auto rawIt = archives[section].find(archivePath);
+	if (rawIt != archives[section].end()) {
+		ar = std::move(rawIt->second);
+		archives[section].erase(rawIt);
+	}
 
-	IArchive* ar = it->second;
+	const Section tmpSection = Section(section + (Section::TempMod - Section::Mod));
+	const auto tmpIt = archives[tmpSection].find(archivePath);
+	if (tmpIt != archives[tmpSection].end()) {
+		if (ar == nullptr)
+			ar = std::move(tmpIt->second);
+
+		archives[tmpSection].erase(tmpIt);
+	}
 
 	// archive is not loaded
 	if (ar == nullptr)
 		return true;
-
 
 	for (auto& pair: files[section]) {
 		auto& name = pair.first;
@@ -274,9 +314,8 @@ bool CVFSHandler::RemoveArchive(const std::string& archiveName)
 		files[section].erase(pos, end);
 	}
 
-
-	delete ar;
-	archives[section].erase(archivePath);
+	// The local lease is released here. Readers that acquired the archive
+	// before this point keep it alive until their I/O completes.
 	return true;
 }
 
@@ -304,8 +343,7 @@ void CVFSHandler::DeleteArchives(Section section)
 	std::lock_guard<decltype(vfsMutex)> lck(vfsMutex);
 
 	for (const auto& p: archives[section]) {
-		LOG_L(L_INFO, "\tarchive=%s (%p)", (p.first).c_str(), p.second);
-		delete p.second;
+		LOG_L(L_INFO, "\tarchive=%s (%p)", (p.first).c_str(), p.second.get());
 	}
 
 	archives[section].clear();
@@ -349,13 +387,13 @@ void CVFSHandler::UnMapArchives(bool reload)
 
 		// stash archives when reloading from game to menu
 		for (const auto& pair: archives[Section::Mod]) {
-			archives[Section::TempMod ].insert(pair);
+			archives[Section::TempMod ][pair.first] = pair.second;
 		}
 		for (const auto& pair: archives[Section::Map]) {
-			archives[Section::TempMap ].insert(pair);
+			archives[Section::TempMap ][pair.first] = pair.second;
 		}
 		for (const auto& pair: archives[Section::Menu]) {
-			archives[Section::TempMenu].insert(pair);
+			archives[Section::TempMenu][pair.first] = pair.second;
 		}
 
 		archives[Section::Mod ].clear();
@@ -412,7 +450,7 @@ std::string CVFSHandler::GetNormalizedPath(const std::string& rawPath)
 }
 
 
-IArchive* CVFSHandler::GetFileData(const std::string& normalizedFilePath, Section section) const
+CVFSHandler::ArchivePtr CVFSHandler::GetFileData(const std::string& normalizedFilePath, Section section) const
 {
 	assert(section < Section::Count);
 	std::lock_guard<decltype(vfsMutex)> lck(vfsMutex);
@@ -440,7 +478,7 @@ IArchive* CVFSHandler::GetFileData(const std::string& normalizedFilePath, Sectio
 	}
 
 	// file does not exist in the VFS
-	return nullptr;
+	return {};
 }
 
 
@@ -450,7 +488,7 @@ int CVFSHandler::LoadFile(const std::string& filePath, std::vector<std::uint8_t>
 	LOG_L(L_DEBUG, "[%s::%s<this=%p>(filePath=\"%s\", section=%d)]", vfsName, __func__, this, filePath.c_str(), section);
 
 	const std::string& normalizedPath = GetNormalizedPath(filePath);
-	IArchive* ar = GetFileData(normalizedPath, section);
+	const ArchivePtr ar = GetFileData(normalizedPath, section);
 
 	if (ar == nullptr)
 		return -1;
@@ -464,7 +502,7 @@ int CVFSHandler::FileExists(const std::string& filePath, Section section)
 	LOG_L(L_DEBUG, "[%s::%s<this=%p>(filePath=\"%s\", section=%d)]", vfsName, __func__, this, filePath.c_str(), section);
 
 	const std::string& normalizedPath = GetNormalizedPath(filePath);
-	const IArchive* ar = GetFileData(normalizedPath, section);
+	const ArchivePtr ar = GetFileData(normalizedPath, section);
 
 	if (ar == nullptr)
 		return -1;
@@ -478,10 +516,10 @@ std::string CVFSHandler::GetFileAbsolutePath(const std::string& filePath, Sectio
 	LOG_L(L_DEBUG, "[%s::%s<this=%p>(filePath=\"%s\", section=%d)]", vfsName, __func__, this, filePath.c_str(), section);
 
 	const std::string& normalizedPath = GetNormalizedPath(filePath);
-	const IArchive* ar = GetFileData(normalizedPath, section);
+	const ArchivePtr ar = GetFileData(normalizedPath, section);
 
 	// Only directory archives have an absolute path on disk
-	const CDirArchive* dirArchive = dynamic_cast<const CDirArchive*>(ar);
+	const CDirArchive* dirArchive = dynamic_cast<const CDirArchive*>(ar.get());
 
 	if (dirArchive == nullptr)
 		return "";
@@ -495,7 +533,11 @@ std::string CVFSHandler::GetFileArchiveName(const std::string& filePath, Section
 	LOG_L(L_DEBUG, "[%s::%s<this=%p>(filePath=\"%s\", section=%d)]", vfsName, __func__, this, filePath.c_str(), section);
 
 	const std::string& normalizedPath = GetNormalizedPath(filePath);
-	const auto& ar = GetFileData(normalizedPath, section);
+	const ArchivePtr ar = GetFileData(normalizedPath, section);
+
+	if (ar == nullptr)
+		return "";
+
 	const auto& archiveFile = ar->GetArchiveFile();
 	const auto& baseName = FileSystem::GetFilename(archiveFile);
 	const auto& archiveName = archiveScanner->NameFromArchive(baseName);
