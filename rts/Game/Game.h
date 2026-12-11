@@ -20,6 +20,7 @@ class LuaParser;
 class ILoadSaveHandler;
 class Action;
 class ChatMessage;
+namespace ReplayState { struct MatchState; }
 
 
 class CGame : public CGameController
@@ -108,6 +109,13 @@ private:
 	void DrawInputReceivers();
 	void DrawInputText();
 	void DrawInterfaceWidgets();
+
+	void ApplyReplayState();
+	void CorrectReplayPositions();
+	void RecordReplayState();
+	void RecordReplayMatch(const std::vector<unsigned char>& winningAllyTeams);
+	bool HasReplayState() const;
+	bool GetReplayMatch(ReplayState::MatchState& match) const;
 
 	/// Format and display a chat message received over network
 	void HandleChatMsg(const ChatMessage& msg);

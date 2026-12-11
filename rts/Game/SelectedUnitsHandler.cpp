@@ -41,6 +41,7 @@
 #include "System/Sound/ISound.h"
 #include "System/Sound/ISoundChannels.h"
 
+#include <algorithm>
 #include <SDL_mouse.h>
 #include <SDL_keycode.h>
 
@@ -995,6 +996,7 @@ void CSelectedUnitsHandler::SendCommand(const Command& c)
 		selectedUnitIDs.resize(selectedUnits.size(), 0);
 
 		std::copy(selectedUnits.begin(), selectedUnits.end(), selectedUnitIDs.begin());
+		std::sort(selectedUnitIDs.begin(), selectedUnitIDs.end());
 
 		clientNet->Send(CBaseNetProtocol::Get().SendSelect(gu->myPlayerNum, selectedUnitIDs));
 		selectionChanged = false;

@@ -4,6 +4,8 @@
 #define WAIT_COMMANDS_AI_H
 
 #include <deque>
+#include <map>
+#include <set>
 #include <string>
 
 #include "System/Object.h"
@@ -26,11 +28,12 @@ class CWaitCommandsAI {
 	CR_DECLARE_SUB(GatherWait)
 
 	public:
-		typedef spring::unordered_set<int> CUnitSet;
+		typedef std::set<int> CUnitSet;
 
 		CWaitCommandsAI();
 		~CWaitCommandsAI();
 
+		void Reset();
 		void Update();
 		void DrawCommands() const;
 
@@ -58,7 +61,7 @@ class CWaitCommandsAI {
 
 	private:
 		typedef int KeyType;
-		typedef spring::unordered_map<KeyType, Wait*> WaitMap;
+		typedef std::map<KeyType, Wait*> WaitMap;
 		WaitMap waitMap;
 		WaitMap unackedMap;
 
@@ -76,12 +79,13 @@ class CWaitCommandsAI {
 				virtual void AddUnitPosition(const float3& pos) {}
 				virtual const std::string& GetStateText() const { return noText; }
 			public:
-				spring_time GetDeadTime() const { return deadTime; }
+				int GetDeadFrame() const { return deadFrame; }
 				float GetCode() const { return code; }
 				KeyType GetKey() const { return key; }
 			public:
 				static KeyType GetKeyFromFloat(float f);
 				static float GetFloatFromKey(KeyType k);
+				static void ResetKeySource() { keySource = 0; }
 			protected:
 				Wait(float code);
 				enum WaitState {
@@ -96,7 +100,7 @@ class CWaitCommandsAI {
 				float code;
 				KeyType key;
 				bool valid;
-				spring_time deadTime;
+				int deadFrame;
 			protected:
 				static KeyType GetNewKey();
 			private:

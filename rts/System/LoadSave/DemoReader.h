@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Demo.h"
+#include "ReplayState.h"
 
 #include "Game/Players/PlayerStatistics.h"
 #include "Sim/Misc/TeamStatistics.h"
@@ -52,10 +53,16 @@ public:
 	const std::vector< std::vector<TeamStatistics> >& GetTeamStats() const { return teamStats; }
 	const std::vector< unsigned char >& GetWinningAllyTeams() const { return winningAllyTeams; }
 
+	bool HasReplayState() const { return !replayJournal.Empty(); }
+	const ReplayState::Journal& GetReplayStateJournal() const { return replayJournal; }
+	ReplayState::Journal& GetReplayStateJournal() { return replayJournal; }
+
 	/// Not needed for normal demo watching
 	void LoadStats();
 
 private:
+	void LoadReplayState();
+
 	CFileHandler* playbackDemo;
 
 	float demoTimeOffset;
@@ -70,6 +77,8 @@ private:
 	std::vector<PlayerStatistics> playerStats; // one stat per player
 	std::vector< std::vector<TeamStatistics> > teamStats; // many stats per team
 	std::vector<unsigned char> winningAllyTeams;
+
+	ReplayState::Journal replayJournal;
 };
 
 #endif

@@ -161,6 +161,8 @@ namespace QTPFS {
 
 		std::vector<unsigned int> numCurrExecutedSearches;
 		std::vector<unsigned int> numPrevExecutedSearches;
+		unsigned int minPathTypeUpdate = 0;
+		unsigned int maxPathTypeUpdate = 0;
 
 		static unsigned int LAYERS_PER_UPDATE;
 		static unsigned int MAX_TEAM_SEARCHES;

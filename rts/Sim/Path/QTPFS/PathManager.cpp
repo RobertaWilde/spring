@@ -195,6 +195,8 @@ void QTPFS::PathManager::Load() {
 	nodeLayers.resize(moveDefHandler.GetNumMoveDefs());
 	pathCaches.resize(moveDefHandler.GetNumMoveDefs());
 	pathSearches.resize(moveDefHandler.GetNumMoveDefs());
+	minPathTypeUpdate = 0;
+	maxPathTypeUpdate = std::min(static_cast<unsigned int>(nodeLayers.size()), LAYERS_PER_UPDATE);
 
 	// add one extra element for object-less requests
 	numCurrExecutedSearches.resize(teamHandler.ActiveTeams() + 1, 0);
@@ -705,10 +707,6 @@ void QTPFS::PathManager::ThreadUpdate() {
 		//     executes at a minimum
 		const unsigned int layersPerUpdateTmp = LAYERS_PER_UPDATE;
 		const unsigned int numPathTypeUpdates = std::min(static_cast<unsigned int>(nodeLayers.size()), layersPerUpdateTmp);
-
-		// NOTE: thread-safe (only ONE thread ever accesses these)
-		static unsigned int minPathTypeUpdate = 0;
-		static unsigned int maxPathTypeUpdate = numPathTypeUpdates;
 
 		sharedPaths.clear();
 

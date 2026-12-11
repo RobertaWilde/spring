@@ -23,6 +23,7 @@
 #include "System/creg/STL_Map.h"
 #include "System/creg/STL_Set.h"
 
+#include <algorithm>
 #include <cassert>
 
 CWaitCommandsAI waitCommandsAI;
@@ -44,7 +45,7 @@ CR_REG_METADATA_SUB(CWaitCommandsAI,Wait, (
 	CR_MEMBER(code),
 	CR_MEMBER(key),
 	CR_MEMBER(valid),
-	CR_MEMBER(deadTime),
+	CR_MEMBER(deadFrame),
 	CR_POSTLOAD(PostLoad)
 ))
 
@@ -88,13 +89,27 @@ CWaitCommandsAI::CWaitCommandsAI()
 
 CWaitCommandsAI::~CWaitCommandsAI()
 {
-	WaitMap::iterator it;
-	for (it = waitMap.begin(); it != waitMap.end(); ++it) {
-		delete it->second;
-	}
-	for (it = unackedMap.begin(); it != unackedMap.end(); ++it) {
-		delete it->second;
-	}
+	Reset();
+}
+
+
+void CWaitCommandsAI::Reset()
+{
+	std::vector<Wait*> waits;
+	waits.reserve(waitMap.size() + unackedMap.size());
+
+	for (const auto& pair: waitMap)
+		waits.push_back(pair.second);
+	for (const auto& pair: unackedMap)
+		waits.push_back(pair.second);
+
+	waitMap = WaitMap();
+	unackedMap = WaitMap();
+
+	for (Wait* wait: waits)
+		delete wait;
+
+	Wait::ResetKeySource();
 }
 
 
@@ -119,13 +134,12 @@ void CWaitCommandsAI::Update()
 	}
 
 	// delete old unacknowledged waits
-	const spring_time nowTime = spring_gettime();
 	it = unackedMap.begin();
 	while (it != unackedMap.end()) {
 		WaitMap::iterator tmp = it;
 		++tmp;
 		Wait* wait = it->second;
-		if (wait->GetDeadTime() < nowTime) {
+		if (wait->GetDeadFrame() < gs->frameNum) {
 			delete wait;
 			unackedMap.erase(it);
 		}
@@ -365,7 +379,7 @@ CWaitCommandsAI::KeyType CWaitCommandsAI::Wait::GetKeyFromFloat(float f)
 
 void CWaitCommandsAI::Wait::PostLoad()
 {
-	deadTime = spring_gettime() + spring_secs(maxNetDelay);
+	deadFrame = gs->frameNum + maxNetDelay * GAME_SPEED;
 }
 
 // static
@@ -379,7 +393,7 @@ CWaitCommandsAI::Wait::Wait(float _code)
 	: code(_code),
 	key(0),
 	valid(false),
-	deadTime(spring_gettime() + spring_secs(maxNetDelay))
+	deadFrame(gs->frameNum + maxNetDelay * GAME_SPEED)
 {
 }
 
@@ -437,8 +451,16 @@ void CWaitCommandsAI::Wait::SendCommand(const Command& cmd, const CUnitSet& unit
 		return;
 
 	const auto& selUnits = selectedUnitsHandler.selectedUnits;
+	bool sameSelection = (unitSet.size() == selUnits.size());
 
-	if (unitSet == selUnits) {
+	for (const int unitID: unitSet) {
+		if (selUnits.find(unitID) == selUnits.end()) {
+			sameSelection = false;
+			break;
+		}
+	}
+
+	if (sameSelection) {
 		selectedUnitsHandler.GiveCommand(cmd, false);
 		return;
 	}
@@ -683,7 +705,8 @@ CWaitCommandsAI::DeathWait::DeathWait(const Command& cmd)
 	valid = true;
 	key = GetNewKey();
 
-	waitUnits = selUnits;
+	waitUnits.clear();
+	waitUnits.insert(selUnits.begin(), selUnits.end());
 
 	Command waitCmd(CMD_WAIT, cmd.GetOpts(), code);
 	waitCmd.PushParam(GetFloatFromKey(key));
@@ -738,7 +761,7 @@ void CWaitCommandsAI::DeathWait::Update()
 	if (!deathUnits.empty())
 		return; // more must die
 
-	spring::unordered_set<int> unblockSet;
+	CUnitSet unblockSet;
 	std::vector<int> voidWaitUnitIDs;
 
 	for (const int unitID: waitUnits) {
@@ -925,7 +948,7 @@ void CWaitCommandsAI::SquadWait::Update()
 	}
 
 	if ((int)waitUnits.size() >= squadCount) {
-		spring::unordered_set<int> unblockSet;
+		CUnitSet unblockSet;
 		std::vector<int> voidWaitUnitIDs;
 
 		for (const int unitID: waitUnits) {

@@ -114,7 +114,9 @@
 #include "System/SpringMath.h"
 #include "System/FileSystem/FileSystem.h"
 #include "System/LoadSave/LoadSaveHandler.h"
+#include "System/LoadSave/DemoReader.h"
 #include "System/LoadSave/DemoRecorder.h"
+#include "System/LoadSave/ReplayState.h"
 #include "System/Log/ILog.h"
 #include "System/Platform/Misc.h"
 #include "System/Platform/Watchdog.h"
@@ -255,6 +257,7 @@ CGame::CGame(const std::string& mapFileName, const std::string& modFileName, ILo
 	gameCommandConsole.ResetState();
 
 	envResHandler.ResetState();
+	waitCommandsAI.Reset();
 
 	modInfo.Init(modFileName);
 
@@ -1178,6 +1181,9 @@ bool CGame::UpdateUnsynced(const spring_time currentTime)
 		lastFrameTime = currentTime;
 	}
 
+	if (gameServer != nullptr && gameServer->GetDemoReader() != nullptr)
+		globalRendering->timeOffset = 0.0f;
+
 	if ((currentTime - frameStartTime).toMilliSecsf() >= 1000.0f) {
 		globalRendering->FPS = (numDrawFrames * 1000.0f) / std::max(0.01f, (currentTime - frameStartTime).toMilliSecsf());
 
@@ -1527,6 +1533,7 @@ void CGame::SimFrame() {
 		mapDamage->Update();
 		pathManager->Update();
 		unitHandler.Update();
+		ApplyReplayState();
 		projectileHandler.Update();
 		featureHandler.Update();
 		{
@@ -1563,6 +1570,8 @@ void CGame::SimFrame() {
 	}
 
 	// useful for desync-debugging (enter instead of -1 start & end frame of the range you want to debug)
+	CorrectReplayPositions();
+	RecordReplayState();
 	DumpState(-1, -1, 1);
 
 	ASSERT_SYNCED(gsRNG.GetGenState());
@@ -1570,10 +1579,188 @@ void CGame::SimFrame() {
 }
 
 
+bool CGame::HasReplayState() const
+{
+	if (gameServer == nullptr)
+		return false;
+
+	const std::unique_ptr<CDemoReader>& reader = gameServer->GetDemoReader();
+	return (reader != nullptr && reader->HasReplayState());
+}
+
+
+bool CGame::GetReplayMatch(ReplayState::MatchState& match) const
+{
+	if (!HasReplayState())
+		return false;
+
+	return gameServer->GetDemoReader()->GetReplayStateJournal().GetFinalMatch(match);
+}
+
+
+void CGame::ApplyReplayState()
+{
+	if (!HasReplayState())
+		return;
+
+	auto applyUnit = [](std::uint32_t unitID, std::uint16_t fields, const ReplayState::UnitState& state) {
+		CUnit* unit = unitHandler.GetUnit(unitID);
+		if (unit == nullptr || (fields & ReplayState::FIELD_REMOVED) != 0)
+			return;
+
+		const bool posChanged =
+			(fields & ReplayState::FIELD_POS) != 0 &&
+			(
+				!ReplayState::BitsEqual(unit->pos.x, state.pos[0]) ||
+				!ReplayState::BitsEqual(unit->pos.y, state.pos[1]) ||
+				!ReplayState::BitsEqual(unit->pos.z, state.pos[2])
+			);
+		const bool speedChanged =
+			(fields & ReplayState::FIELD_SPEED) != 0 &&
+			(
+				!ReplayState::BitsEqual(unit->speed.x, state.speed[0]) ||
+				!ReplayState::BitsEqual(unit->speed.y, state.speed[1]) ||
+				!ReplayState::BitsEqual(unit->speed.z, state.speed[2])
+			);
+		const bool healthChanged =
+			(fields & ReplayState::FIELD_HEALTH) != 0 &&
+			!ReplayState::BitsEqual(unit->health, state.health);
+		const bool maxHealthChanged =
+			(fields & ReplayState::FIELD_MAX_HEALTH) != 0 &&
+			!ReplayState::BitsEqual(unit->maxHealth, state.maxHealth);
+		const bool aliveChanged =
+			(fields & ReplayState::FIELD_ALIVE) != 0 &&
+			(unit->isDead != (state.alive == 0));
+
+		if (posChanged) {
+			unit->UnBlock();
+			unit->pos.x = state.pos[0];
+			unit->pos.y = state.pos[1];
+			unit->pos.z = state.pos[2];
+			unit->preFramePos = unit->pos;
+		}
+		if (speedChanged) {
+			unit->speed.x = state.speed[0];
+			unit->speed.y = state.speed[1];
+			unit->speed.z = state.speed[2];
+		}
+		if (healthChanged)
+			unit->health = state.health;
+		if (maxHealthChanged)
+			unit->maxHealth = state.maxHealth;
+		if (aliveChanged)
+			unit->isDead = (state.alive == 0);
+
+		if (posChanged) {
+			unit->UpdateMidAndAimPos();
+			unit->Block();
+			quadField.MovedUnit(unit);
+		}
+	};
+
+	auto applyMatch = [](const ReplayState::MatchState&, std::uint16_t) {};
+	gameServer->GetDemoReader()->GetReplayStateJournal().VisitFrame(gs->frameNum, applyUnit, applyMatch);
+}
+
+
+void CGame::CorrectReplayPositions()
+{
+	if (!HasReplayState())
+		return;
+
+	auto applyUnit = [](std::uint32_t unitID, std::uint16_t fields, const ReplayState::UnitState& state) {
+		CUnit* unit = unitHandler.GetUnit(unitID);
+		if (unit == nullptr || (fields & ReplayState::FIELD_REMOVED) != 0)
+			return;
+
+		if ((fields & ReplayState::FIELD_POS) != 0) {
+			unit->pos.x = state.pos[0];
+			unit->pos.y = state.pos[1];
+			unit->pos.z = state.pos[2];
+			unit->preFramePos = unit->pos;
+			unit->UpdateMidAndAimPos();
+		}
+		if ((fields & ReplayState::FIELD_HEALTH) != 0)
+			unit->health = state.health;
+		if ((fields & ReplayState::FIELD_MAX_HEALTH) != 0)
+			unit->maxHealth = state.maxHealth;
+		if ((fields & ReplayState::FIELD_ALIVE) != 0)
+			unit->isDead = (state.alive == 0);
+	};
+
+	gameServer->GetDemoReader()->GetReplayStateJournal().VisitFrameChanges(gs->frameNum, applyUnit);
+}
+
+
+void CGame::RecordReplayState()
+{
+	CDemoRecorder* clientRecorder = (clientNet != nullptr) ? clientNet->GetDemoRecorder() : nullptr;
+	CDemoRecorder* serverRecorder = (gameServer != nullptr) ? gameServer->GetDemoRecorder().get() : nullptr;
+
+	if (
+		(clientRecorder == nullptr || !clientRecorder->IsValid()) &&
+		(serverRecorder == nullptr || !serverRecorder->IsValid())
+	) {
+		return;
+	}
+
+	const std::vector<CUnit*>& units = unitHandler.GetActiveUnits();
+	std::vector<ReplayState::UnitState> states;
+	states.reserve(units.size());
+
+	for (const CUnit* unit: units) {
+		if (unit == nullptr)
+			continue;
+
+		ReplayState::UnitState state;
+		state.unitID = unit->id;
+		state.pos[0] = unit->pos.x;
+		state.pos[1] = unit->pos.y;
+		state.pos[2] = unit->pos.z;
+		state.speed[0] = unit->speed.x;
+		state.speed[1] = unit->speed.y;
+		state.speed[2] = unit->speed.z;
+		state.health = unit->health;
+		state.maxHealth = unit->maxHealth;
+		state.alive = unit->isDead ? 0 : 1;
+		states.push_back(state);
+	}
+
+	ReplayState::MatchState match;
+	match.gameOver = gameOver;
+
+	if (clientRecorder != nullptr && clientRecorder->IsValid())
+		clientRecorder->RecordReplayFrame(gs->frameNum, states, match);
+	if (serverRecorder != nullptr && serverRecorder->IsValid() && serverRecorder != clientRecorder)
+		serverRecorder->RecordReplayFrame(gs->frameNum, states, match);
+}
+
+
+void CGame::RecordReplayMatch(const std::vector<unsigned char>& winningAllyTeams)
+{
+	ReplayState::MatchState match;
+	match.gameOver = true;
+	match.winningAllyTeams = winningAllyTeams;
+
+	CDemoRecorder* clientRecorder = (clientNet != nullptr) ? clientNet->GetDemoRecorder() : nullptr;
+	CDemoRecorder* serverRecorder = (gameServer != nullptr) ? gameServer->GetDemoRecorder().get() : nullptr;
+
+	if (clientRecorder != nullptr && clientRecorder->IsValid())
+		clientRecorder->RecordReplayMatch(gs->frameNum, match);
+	if (serverRecorder != nullptr && serverRecorder->IsValid() && serverRecorder != clientRecorder)
+		serverRecorder->RecordReplayMatch(gs->frameNum, match);
+}
+
+
 void CGame::GameEnd(const std::vector<unsigned char>& winningAllyTeams, bool timeout)
 {
 	if (gameOver)
 		return;
+
+	std::vector<unsigned char> effectiveWinners = winningAllyTeams;
+	ReplayState::MatchState recordedMatch;
+	if (HasReplayState() && GetReplayMatch(recordedMatch) && recordedMatch.gameOver)
+		effectiveWinners = recordedMatch.winningAllyTeams;
 
 	if (timeout) {
 		// client timed out, don't send anything (in theory the GAMEOVER
@@ -1589,14 +1776,15 @@ void CGame::GameEnd(const std::vector<unsigned char>& winningAllyTeams, bool tim
 		LOG_L(L_ERROR, "[%s] lost connection to server; terminating game", __func__);
 	} else {
 		// pass the winner info to the host in the case it's a dedicated server
-		clientNet->Send(CBaseNetProtocol::Get().SendGameOver(gu->myPlayerNum, winningAllyTeams));
+		clientNet->Send(CBaseNetProtocol::Get().SendGameOver(gu->myPlayerNum, effectiveWinners));
 	}
 
 
 	gameOver = true;
-	eventHandler.GameOver(winningAllyTeams);
+	RecordReplayMatch(effectiveWinners);
+	eventHandler.GameOver(effectiveWinners);
 
-	CEndGameBox::Create(winningAllyTeams);
+	CEndGameBox::Create(effectiveWinners);
 	if (BuildType::IsHeadless()) {
 		profiler.PrintProfilingInfo();
 	}
@@ -1613,7 +1801,7 @@ void CGame::GameEnd(const std::vector<unsigned char>& winningAllyTeams, bool tim
 	record->SetTime(gs->frameNum / GAME_SPEED, (int)gu->gameTime);
 	record->InitializeStats(numPlayers, numTeams);
 	// pass the list of winners
-	record->SetWinningAllyTeams(winningAllyTeams);
+	record->SetWinningAllyTeams(effectiveWinners);
 
 	// tell everybody about our APM, it's the most important statistic
 	clientNet->Send(CBaseNetProtocol::Get().SendPlayerStat(gu->myPlayerNum, playerHandler.Player(gu->myPlayerNum)->currentStats));
